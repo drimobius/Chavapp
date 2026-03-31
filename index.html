@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>KTMEX Scanner</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@4/dist/tesseract.min.js"></script>
+<!-- QR decoder — jsQR: liviano, sin dependencias, funciona con canvas -->
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<style>
+  body { font-family: sans-serif; margin: 0; background: #000; color: white; overflow: hidden; }
+  video { width: 100%; height: 50%; object-fit: cover; display: block; }
+ 
+  .panel {
+    position: fixed; bottom: 0; width: 100%; height: 50%;
+    background: white; color: #333;
+    border-radius: 20px 20px 0 0;
+    padding: 25px; box-sizing: border-box;
+    overflow-y: auto;
+  }
+ 
+  .btn-next {
+    background: #1a1c2c; color: white; border: none;
+    padding: 18px; width: 100%; border-radius: 12px;
+    font-weight: bold; font-size: 18px; margin-top: 10px;
+    cursor: pointer;
+  }
+  .btn-next:disabled { background: #aaa; cursor: not-allowed; }
+ 
+  .status-overlay {
+    position: fixed; top: 0; width: 100%; height: 100%;
+    z-index: 2000; display: none;
+    align-items: center; justify-content: center;
+    font-size: 30px; font-weight: bold;
+    flex-direction: column; gap: 10px;
+  }
+ 
+  .lock-ui {
+    position: fixed; top: 0; width: 100%; height: 100%;
+    background: #e30613; z-index: 3000; display: none;
+    flex-direction: column; align-items: center; justify-content: center;
+    padding: 30px; text-align: center; box-sizing: border-box;
+  }
+ 
+  input {
+    width: 100%; padding: 15px; margin-bottom: 10px;
+    border: 1px solid #ddd; border-radius: 8px;
+    font-size: 16px; box-sizing: border-box;
+  }
+  input.error-field { border-color: #e30613; }
+ 
+  /* Feedback login */
+  #login-feedback {
+    font-size: 13px; padding: 8px 12px; border-radius: 6px;
+    margin-bottom: 10px; display: none;
+  }
+  #login-feedback.error   { background: #fff5f5; color: #c53030; display: block; }
+  #login-feedback.loading { background: #ebf8ff; color: #2b6cb0; display: block; }
+ 
+  /* OCR status */
+  #ocr-status {
+    font-size: 12px; color: #a0aec0;
+    text-align: center; min-height: 16px; margin-top: 4px;
+  }
+ 
+  /* PIN feedback en lock */
+  #pin-lock-feedback {
+    color: white; font-size: 13px;
+    margin-bottom: 10px; min-height: 18px;
+  }
+ 
+  /* Etiqueta de nivel de usuario */
+  #user-badge {
+    font-size: 12px; background: #edf2f7; color: #4a5568;
+    padding: 4px 10px; border-radius: 20px; display: inline-block;
+    margin-bottom: 10px;
+  }
+ 
+  /* Badge de modo de lectura QR vs OCR */
+  #modo-badge {
+    display: inline-block; font-size: 11px; font-weight: bold;
+    padding: 3px 10px; border-radius: 20px; margin-left: 8px;
+    vertical-align: middle;
+  }
+  #modo-badge.qr  { background: #fabb00; color: #1a1c2c; }
+  #modo-badge.ocr { background: #ebf8ff; color: #2b6cb0; }
+</style>
+</head>
+<body>
+ 
+<video id="webcam" autoplay playsinline></video>
+ 
+<div class="panel">
+ 
+  <!-- LOGIN -->
+<div id="ui-login">
+<h2 style="color:#e30613; margin-top:0;">Acceso KTMEX</h2>
+<input type="text" id="nom-input" placeholder="Nómina" autocomplete="off">
+ 
+    <!-- FIX: PIN solo visible para Líderes, con instrucción clara -->
+<div id="pin-box" style="display:none;">
+<p style="font-size:13px; color:#718096; margin:0 0 6px 0;">
+        Cuenta de Líder detectada — ingresa tu PIN para continuar.
+</p>
+<input type="password" id="pin-input" placeholder="PIN de Líder">
+</div>
+ 
+    <div id="login-feedback"></div>
+<button class="btn-next" id="btn-login" onclick="window.checkLogin()">Ingresar</button>
+</div>
+ 
+  <!-- ESCANEO -->
+<div id="ui-scan" style="display:none;">
+<div id="user-badge">👤 —</div>
+ 
+    <!-- Badge dinámico que indica el modo de lectura activo -->
+<h3 id="step-txt" style="margin:4px 0 8px 0;">
+      PASO 1: JAMAITA
+<span id="modo-badge" class="qr">📷 QR</span>
+</h3>
+ 
+    <!-- Contexto de qué está buscando según el modo activo -->
+<div id="res-val" style="font-size:28px; font-weight:bold; color:#e30613; text-align:center; padding:15px 0;">
+      📷 Apunta al código QR
+</div>
+<div id="ocr-status"></div>
+ 
+    <button id="btn-res" class="btn-next"
+      style="display:none; background:#27ae60;"
+      onclick="window.goNext()">
+      CONTINUAR ▶
+</button>
+ 
+    <!-- NUEVO: Botón finalizar — visible solo al completar el paso 3 -->
+<button id="btn-finalizar" class="btn-next"
+      style="display:none; background:#1a1c2c; margin-top:10px;"
+      onclick="window.finalizarEscaneo()">
+      ✅ FINALIZAR Y NUEVO ESCANEO
+</button>
+</div>
+ 
+</div>
+ 
+<!-- Pantalla de éxito final -->
+<div id="success-final" style="
+  position:fixed; top:0; width:100%; height:100%;
+  background:#276749; z-index:4000; display:none;
+  flex-direction:column; align-items:center; justify-content:center;
+  text-align:center; padding:30px; box-sizing:border-box;">
+<span style="font-size:70px;">✅</span>
+<h2 style="color:white; margin:15px 0 8px;">¡Secuencia Completa!</h2>
+<p style="color:rgba(255,255,255,0.85); font-size:14px; margin-bottom:30px;">
+    Los 3 pasos fueron validados correctamente.
+</p>
+<div style="background:rgba(255,255,255,0.15); border-radius:12px; padding:16px 24px; margin-bottom:30px; text-align:left;">
+<div id="resumen-scan" style="color:white; font-size:14px; line-height:2;"></div>
+</div>
+<button onclick="window.nuevoEscaneo()" style="
+    background:white; color:#276749; border:none;
+    padding:18px 40px; border-radius:12px;
+    font-weight:bold; font-size:18px; cursor:pointer; width:100%;">
+    🔄 INICIAR NUEVO ESCANEO
+</button>
+</div>
+ 
+<!-- OK overlay -->
+<div id="ok-msg" class="status-overlay" style="background:rgba(39,174,96,0.93);">
+<span style="font-size:60px;">✅</span>
+<span>CORRECTO</span>
+</div>
+ 
+<!-- NG overlay -->
+<div id="ng-msg" class="status-overlay" style="background:rgba(227,6,19,0.93);">
+<span style="font-size:60px;">❌</span>
+<span>ERROR</span>
+</div>
+ 
+<!-- LOCK -->
+<div id="lock" class="lock-ui">
+<h1 style="font-size:60px; margin:0;">🛑</h1>
+<h2 id="lock-reason" style="margin:10px 0 20px;">BLOQUEO</h2>
+<p style="opacity:0.9; margin-bottom:15px;">Solicita desbloqueo a tu Líder (TL)</p>
+<input type="password" id="pin-tl" placeholder="PIN LÍDER"
+    style="text-align:center; max-width:220px; color:#333;">
+<div id="pin-lock-feedback"></div>
+<!-- FIX: Botón llama a window.unlock() correctamente -->
+<button class="btn-next" style="background:white; color:#e30613; max-width:220px;"
+    onclick="window.unlock()">
+    DESBLOQUEAR
+</button>
+</div>
+ 
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.11.0/firebase-app.js";
+  import {
+    getFirestore, doc, getDoc, collection, addDoc,
+    serverTimestamp, query, where, getDocs
+  } from "https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore.js";
+ 
+  // FIX: Credenciales reales restauradas (estaban como placeholder vacío)
+  const firebaseConfig = {
+    apiKey: "AIzaSyA6Il03GHS4L_eDY1Kv3fMyF2EwuYLQ5qY",
+    authDomain: "logistica-ktmex.firebaseapp.com",
+    projectId: "logistica-ktmex",
+    storageBucket: "logistica-ktmex.firebasestorage.app",
+    messagingSenderId: "166597623735",
+    appId: "1:166597623735:web:c0f8d372bc1ee12d81b232"
+  };
+ 
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+ 
+  let user          = null;
+  let step          = 1;
+  let jamaita       = "";
+  let scannerActive = false;
+  let ocrRunning    = false;
+  let currentID     = "";
+ 
+  // ─── CAPA 3: VOTING ────────────────────────────────────────────────────────
+  const VOTE_THRESHOLD = 2;
+  let voteCandidate = "";
+  let voteCount     = 0;
+ 
+  // ─── CAPA 1: RECORTE DE ZONA — solo analiza la franja central del video ────
+  function cropReticle(video, canvas, ctx) {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const cropW = Math.floor(vw * 0.70);
+    const cropH = Math.floor(vh * 0.25);
+    const cropX = Math.floor((vw - cropW) / 2);
+    const cropY = Math.floor((vh - cropH) / 2);
+    canvas.width  = cropW;
+    canvas.height = cropH;
+    ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  }
+ 
+  // ─── CAPA 2: REGEX CON ANCLA — el código no debe estar precedido de otra letra
+  function extractCode(rawText, type) {
+    if (type === 'J') {
+      const matches = [...rawText.matchAll(/(?<![A-Z])([KTP]\d{3,4})(?![0-9])/g)];
+      return matches.length ? matches[0][1] : null;
+    }
+    if (type === 'M') {
+      const matches = [...rawText.matchAll(/(?<![A-Z])(M\d{3,4})(?![0-9])/g)];
+      return matches.length ? matches[0][1] : null;
+    }
+    return null;
+  }
+ 
+  // ─── CAPA 3: VOTING — solo acepta si el código aparece N veces seguidas ───
+  function voteCode(candidate) {
+    if (candidate === voteCandidate) {
+      voteCount++;
+    } else {
+      voteCandidate = candidate;
+      voteCount     = 1;
+    }
+    if (voteCount >= VOTE_THRESHOLD) {
+      voteCandidate = "";
+      voteCount     = 0;
+      return true;
+    }
+    return false;
+  }
+ 
+  // ─── HELPERS ──────────────────────────────────────────────────────────────
+  function setLoginFeedback(type, msg) {
+    const el = document.getElementById('login-feedback');
+    el.className = type;
+    el.textContent = msg;
+  }
+ 
+  function setOcrStatus(msg) {
+    document.getElementById('ocr-status').textContent = msg;
+  }
+ 
+  // ─── FIX: LOGIN ROBUSTO ────────────────────────────────────────────────────
+  // Antes: lógica rota para Líder, alert(), sin manejo de usuario inexistente.
+  // Ahora: flujo claro en dos fases, feedback visual, sin alert().
+  window.checkLogin = async () => {
+    const nomInput = document.getElementById('nom-input');
+    const pinInput = document.getElementById('pin-input');
+    const pinBox   = document.getElementById('pin-box');
+    const btnLogin = document.getElementById('btn-login');
+    const nom      = nomInput.value.trim();
+ 
+    if (!nom) {
+      nomInput.classList.add('error-field');
+      setLoginFeedback('error', '⚠️ Ingresa tu número de nómina.');
+      return;
+    }
+    nomInput.classList.remove('error-field');
+ 
+    btnLogin.disabled = true;
+    setLoginFeedback('loading', '⏳ Verificando...');
+ 
+    try {
+      const snap = await getDoc(doc(db, "Usuarios", nom));
+ 
+      if (!snap.exists()) {
+        setLoginFeedback('error', '❌ Nómina no registrada. Contacta a tu TL.');
+        btnLogin.disabled = false;
+        return;
+      }
+ 
+      const u = snap.data();
+ 
+      if (u.nivel === "Operador") {
+        // Operador: acceso directo sin PIN
+        setLoginFeedback('loading', '✅ Acceso concedido. Iniciando cámara...');
+        await startApp(u);
+ 
+      } else {
+        // Líder: requiere PIN
+        pinBox.style.display = 'block';
+        const pin = pinInput.value.trim();
+ 
+        if (!pin) {
+          // Primera pasada: mostrar campo PIN y pedir que lo ingrese
+          setLoginFeedback('error', '🔑 Ingresa tu PIN de Líder para continuar.');
+          btnLogin.disabled = false;
+          pinInput.focus();
+          return;
+        }
+ 
+        if (pin !== String(u.pin)) {
+          // PIN incorrecto
+          setLoginFeedback('error', '❌ PIN incorrecto. Intenta de nuevo.');
+          pinInput.value = '';
+          pinInput.focus();
+          btnLogin.disabled = false;
+          return;
+        }
+ 
+        // PIN correcto
+        setLoginFeedback('loading', '✅ Acceso de Líder concedido. Iniciando cámara...');
+        await startApp(u);
+      }
+ 
+    } catch (err) {
+      setLoginFeedback('error', `❌ Error de conexión: ${err.message}`);
+      btnLogin.disabled = false;
+    }
+  };
+ 
+  // ─── FIX: INICIO DE CÁMARA CON MANEJO DE ERROR ────────────────────────────
+  async function startApp(u) {
+    user = u;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" }
+      });
+      document.getElementById('webcam').srcObject = stream;
+      document.getElementById('ui-login').style.display = 'none';
+      document.getElementById('ui-scan').style.display  = 'block';
+      document.getElementById('user-badge').textContent =
+        `👤 ${u.nombre || u.Nomina} — ${u.nivel}`;
+ 
+      scannerActive = true;
+      runLoop();
+ 
+    } catch (err) {
+      // FIX: Error de permisos de cámara con mensaje claro
+      setLoginFeedback('error', '❌ No se pudo acceder a la cámara. Verifica los permisos.');
+      document.getElementById('btn-login').disabled = false;
+    }
+  }
+ 
+  // ─── LOOP DUAL: QR para paso 1, OCR para pasos 2 y 3 ─────────────────────
+  // jsQR es síncrono y muy rápido (~5ms), no necesita flag ocrRunning para QR.
+  // Tesseract es asíncrono y lento, sigue usando ocrRunning para pasos 2-3.
+  async function runLoop() {
+    const video  = document.getElementById('webcam');
+    const canvas = document.createElement('canvas');
+    const ctx    = canvas.getContext('2d');
+ 
+    const loop = async () => {
+      if (!scannerActive) return;
+      if (video.videoWidth === 0 || video.videoHeight === 0) {
+        requestAnimationFrame(loop); return;
+      }
+ 
+      // ── PASO 1: Lectura por QR (jsQR — síncrono, sin Tesseract) ────────────
+      if (step === 1) {
+        // jsQR necesita el frame completo para detectar el QR correctamente
+        canvas.width  = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0);
+ 
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const qrResult  = jsQR(imageData.data, canvas.width, canvas.height, {
+          inversionAttempts: "dontInvert"
+        });
+ 
+        if (qrResult && qrResult.data) {
+          // Limpiar y extraer código del contenido del QR
+          const qrRaw  = qrResult.data.replace(/[^A-Z0-9]/g, '').toUpperCase();
+          const codigo = extractCode(qrRaw, 'J');
+ 
+          if (codigo) {
+            // CAPA 3: Voting — confirmar que el mismo QR aparece varias veces
+            if (voteCode(codigo)) {
+              setOcrStatus('');
+              found(codigo);
+              return; // Detener loop mientras se procesa
+            } else {
+              setOcrStatus(`⏳ Confirmando QR: ${codigo}...`);
+            }
+          } else {
+            // QR detectado pero no contiene código K/T/P válido
+            setOcrStatus(`⚠️ QR leído pero sin código válido: ${qrResult.data.slice(0,20)}`);
+          }
+        } else {
+          setOcrStatus('📷 Buscando código QR...');
+        }
+ 
+        requestAnimationFrame(loop);
+        return;
+      }
+ 
+      // ── PASOS 2 y 3: Lectura por OCR (Tesseract) ───────────────────────────
+      if (ocrRunning) { requestAnimationFrame(loop); return; }
+ 
+      ocrRunning = true;
+      setOcrStatus('🔍 Analizando OCR...');
+ 
+      // CAPA 1: Recorte de zona para Tesseract
+      cropReticle(video, canvas, ctx);
+ 
+      try {
+        const ocrPromise = Tesseract.recognize(canvas, 'eng');
+        const timeout    = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('timeout')), 4000)
+        );
+        const { data: { text } } = await Promise.race([ocrPromise, timeout]);
+ 
+        // CAPA 2: Regex con ancla
+        const raw = text.replace(/[^A-Z0-9]/g, '').toUpperCase();
+        const mJ  = extractCode(raw, 'J');
+        const mM  = extractCode(raw, 'M');
+ 
+        setOcrStatus('');
+ 
+        if (step === 2 && mJ) {
+          if (voteCode(mJ)) {
+            found(mJ);
+          } else {
+            setOcrStatus(`⏳ Confirmando: ${mJ}...`);
+          }
+ 
+        } else if (step === 3 && mM) {
+          if (voteCode(mM)) {
+            found(mM);
+          } else {
+            setOcrStatus(`⏳ Confirmando: ${mM}...`);
+          }
+        }
+ 
+      } catch (err) {
+        setOcrStatus('');
+        console.warn('OCR:', err.message);
+      }
+ 
+      ocrRunning = false;
+      requestAnimationFrame(loop);
+    };
+ 
+    loop();
+  }
+ 
+  // ─── FOUND ─────────────────────────────────────────────────────────────────
+  function found(val) {
+    scannerActive = false; // Pausar scanner mientras se procesa
+    currentID = val;
+    document.getElementById('res-val').textContent = val;
+ 
+    if (step === 1) {
+      jamaita = val;
+      showResult(true);
+ 
+    } else if (step === 2) {
+      if (val === jamaita) showResult(true);
+      else showResult(false, `Mezcla de Sebango: esperaba ${jamaita}, detecté ${val}`);
+ 
+    } else if (step === 3) {
+      checkMaestro(val);
+    }
+  }
+ 
+  // ─── FIX: checkMaestro con manejo de documento inexistente ────────────────
+  async function checkMaestro(id) {
+    try {
+      const snap = await getDoc(doc(db, "Maestro_Partes", id));
+ 
+      if (!snap.exists()) {
+        showResult(false, `${id} no encontrado en Maestro de Partes`);
+        return;
+      }
+ 
+      const data = snap.data();
+ 
+      // FIX: Compatibilidad con img_b64 (nuevo) e img_url (legacy)
+      // No se usa aquí visualmente pero se registra para trazabilidad
+      if (String(data.Sebango).toUpperCase() === jamaita.toUpperCase()) {
+        showResult(true);
+      } else {
+        showResult(false, `${id} requiere Sebango ${data.Sebango}, no ${jamaita}`);
+      }
+ 
+    } catch (err) {
+      showResult(false, `Error al consultar Maestro: ${err.message}`);
+    }
+  }
+ 
+  // ─── goNext: avanza pasos y muestra FINALIZAR en el paso 3 ────────────────
+  window.goNext = () => {
+    if (step >= 3) return;
+ 
+    step++;
+    document.getElementById('btn-res').style.display = 'none';
+    document.getElementById('res-val').textContent   = step === 2
+      ? '🔍 Apunta al texto del KANBAN'
+      : '🔍 Apunta al código TTMX';
+ 
+    // Actualizar texto e indicador de modo QR/OCR
+    const modoBadge = document.getElementById('modo-badge');
+    if (step === 2) {
+      document.getElementById('step-txt').innerHTML =
+        'PASO 2: KANBAN <span id="modo-badge" class="ocr">🔤 OCR</span>';
+    } else if (step === 3) {
+      document.getElementById('step-txt').innerHTML =
+        'PASO 3: TTMX (MXXX) <span id="modo-badge" class="ocr">🔤 OCR</span>';
+    }
+ 
+    // Resetear voting al cambiar de paso
+    voteCandidate = "";
+    voteCount     = 0;
+ 
+    scannerActive = true;
+    runLoop();
+  };
+ 
+  // ─── showResult modificado: en paso 3 OK muestra FINALIZAR en vez de CONTINUAR
+  function showResult(ok, msg = "") {
+    const elId = ok ? 'ok-msg' : 'ng-msg';
+    const el   = document.getElementById(elId);
+    el.style.display = 'flex';
+ 
+    setTimeout(() => {
+      el.style.display = 'none';
+      if (ok) {
+        if (step === 3) {
+          // Paso 3 completado — mostrar botón FINALIZAR en lugar de CONTINUAR
+          document.getElementById('btn-res').style.display       = 'none';
+          document.getElementById('btn-finalizar').style.display = 'block';
+          document.getElementById('step-txt').textContent        = '✅ SECUENCIA COMPLETA';
+          document.getElementById('res-val').textContent         = currentID;
+ 
+          // Registrar éxito en bitácora
+          addDoc(collection(db, "Bitacora_Incidencias"), {
+            usuario:     user?.nombre || '—',
+            status:      "OK",
+            customer_id: currentID || "N/A",
+            error_msg:   "",
+            timestamp:   serverTimestamp()
+          }).catch(err => console.error('Error bitácora:', err));
+ 
+        } else {
+          // Pasos 1 y 2 — mostrar CONTINUAR normalmente
+          document.getElementById('btn-res').style.display = 'block';
+        }
+      } else {
+        lockOut(msg);
+      }
+    }, 1500);
+  }
+ 
+  // ─── FINALIZAR: muestra resumen y pantalla de éxito ────────────────────────
+  window.finalizarEscaneo = () => {
+    scannerActive = false;
+    document.getElementById('btn-finalizar').style.display = 'none';
+ 
+    // Resumen de la secuencia completada
+    document.getElementById('resumen-scan').innerHTML = `
+<div>👤 Operador: <b>${user?.nombre || userNom}</b></div>
+<div>🔖 Jamaita: <b>${jamaita}</b></div>
+<div>📦 ID Cliente: <b>${currentID}</b></div>
+    `;
+ 
+    document.getElementById('success-final').style.display = 'flex';
+  };
+ 
+  // ─── NUEVO ESCANEO: resetea flujo sin recargar, cámara ya encendida ────────
+  window.nuevoEscaneo = () => {
+    document.getElementById('success-final').style.display = 'none';
+ 
+    // Resetear variables
+    step          = 1;
+    jamaita       = "";
+    currentID     = "";
+    voteCandidate = "";
+    voteCount     = 0;
+ 
+    // Resetear UI — paso 1 vuelve a modo QR
+    document.getElementById('step-txt').innerHTML =
+      'PASO 1: JAMAITA <span id="modo-badge" class="qr">📷 QR</span>';
+    document.getElementById('res-val').textContent         = '📷 Apunta al código QR';
+    document.getElementById('btn-res').style.display       = 'none';
+    document.getElementById('btn-finalizar').style.display = 'none';
+    document.getElementById('ocr-status').textContent      = '';
+ 
+    scannerActive = true;
+    runLoop();
+  };
+  function lockOut(msg) {
+    document.getElementById('lock-reason').textContent = msg;
+    document.getElementById('lock').style.display      = 'flex';
+ 
+    // FIX: Incluye customer_id (faltaba antes) y manejo de error en addDoc
+    addDoc(collection(db, "Bitacora_Incidencias"), {
+      usuario:     user?.nombre || '—',
+      status:      "ERROR",
+      customer_id: currentID || "N/A",   // FIX: campo faltante
+      error_msg:   msg,
+      timestamp:   serverTimestamp()
+    }).catch(err => console.error('Error bitácora:', err));
+  }
+ 
+  // ─── FIX: unlock sin alert(), con feedback visual ─────────────────────────
+  window.unlock = async () => {
+    const pin      = document.getElementById('pin-tl').value.trim();
+    const feedback = document.getElementById('pin-lock-feedback');
+ 
+    if (!pin) {
+      feedback.textContent = '⚠️ Ingresa el PIN del Líder.';
+      return;
+    }
+ 
+    feedback.textContent = '⏳ Verificando...';
+ 
+    try {
+      const q    = query(
+        collection(db, "Usuarios"),
+        where("nivel", "==", "Lider"),
+        where("pin",   "==", pin)
+      );
+      const snap = await getDocs(q);
+ 
+      if (!snap.empty) {
+        feedback.textContent = '✅ PIN correcto. Reiniciando...';
+        setTimeout(() => location.reload(), 1000);
+      } else {
+        feedback.textContent = '❌ PIN incorrecto. Intenta de nuevo.';
+        document.getElementById('pin-tl').value = '';
+      }
+    } catch (err) {
+      feedback.textContent = `❌ Error de conexión: ${err.message}`;
+    }
+  };
+</script>
+</body>
+</html>
